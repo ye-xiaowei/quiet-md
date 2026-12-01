@@ -6,6 +6,7 @@
 use fdl_core::vfs::PathExt as _;
 use crate::app::Workspace;
 use crate::settings::tr;
+use crate::shared_store::SharedStore;
 use crate::ui::ToastKind;
 use gpui::*;
 use std::path::PathBuf;
@@ -199,7 +200,7 @@ pub(crate) fn runs_program(p: &std::path::Path) -> bool {
 }
 
 /// Files the system asked us to open (Finder's Open With, a double-click,
-/// the command line), and `quietmd://` links (`quiet open`), waiting for a main window.
+/// the command line), and `quietmd://` links (`quiet open`), waiting for a window.
 #[derive(Clone, Default)]
 pub struct Incoming(std::rc::Rc<std::cell::RefCell<(Vec<PathBuf>, Vec<String>)>>);
 
@@ -221,6 +222,30 @@ impl Incoming {
         let mut q = self.0.borrow_mut();
         q.0.extend(paths.filter(|p| is_markdown_path(p) || p.fs_is_dir()));
         q.1.extend(links);
+    }
+
+    /// The Markdown files a launch was handed, when they are all it brought (a double-click,
+    /// the Finder's 打开方式): one window each, and the workspace window stays away. Markdown
+    /// files inside a top-level folder open in a window of their own too. `None`: the main window.
+    pub fn launch_notes(&self) -> Option<Vec<PathBuf>> {
+        let q = self.0.borrow();
+        (q.1.is_empty() && !q.0.is_empty() && q.0.iter().all(|p| is_markdown_path(p))).then(|| q.0.clone())
+    }
+
+    /// Each note in a window of its own (`launch_notes`); one that will not open waits for
+    /// the main window, which says why: `false` then.
+    pub fn open_notes(&self, notes: &[PathBuf], cx: &mut App) -> bool {
+        let mut store = cx.global::<SharedStore>().clone();
+        let mut failed = Vec::new();
+        for path in notes {
+            match store.open_local(path) {
+                Ok(id) => crate::quick_note::open_document(Some(id), None, cx),
+                Err(_) => failed.push(path.clone()),
+            }
+        }
+        if failed.is_empty() { return true }
+        self.0.borrow_mut().0.extend(failed);
+        false
     }
 
     /// Hand waiting files and links to the front main window, now and whenever more arrive.
@@ -271,5 +296,22 @@ mod tests {
         for p in ["a/会议记录.md", ".assets/files/x/notes.MD", "b.markdown", "c.mdown"] { assert!(super::opens_here(std::path::Path::new(p)), "{p}"); }
         for p in ["报告.pdf", "页.xml", "图.excalidraw", "表.sqlite", "幻灯片.pptx", "a.txt", ".md", "无扩展名"] { assert!(!super::opens_here(std::path::Path::new(p)), "{p}"); }
         for (ext, _, markdown) in fdl_core::shown::LIBRARY_FILES { assert_eq!(super::opens_here(std::path::Path::new(&format!("x.{ext}"))), markdown, "{ext}"); }
+    }
+
+    /// A launch of Markdown files opens each in a window of its own, with no workspace
+    /// window; a folder or a `quietmd://` link keeps the main window.
+    #[test]
+    fn a_launch_of_notes_alone_opens_no_workspace_window() {
+        let launch = |files: &[&str], links: &[&str]| {
+            let incoming = super::Incoming::default();
+            incoming.0.borrow_mut().0.extend(files.iter().map(std::path::PathBuf::from));
+            incoming.0.borrow_mut().1.extend(links.iter().map(|l| l.to_string()));
+            incoming.launch_notes()
+        };
+        assert_eq!(launch(&["a/笔记.md", "b/c.MD", "d/e.markdown"], &[]).map(|v| v.len()), Some(3));
+        assert!(launch(&["稿子.pdf"], &[]).is_none());
+        assert!(launch(&["a/笔记.md", "d/文件夹"], &[]).is_none());
+        assert!(launch(&["a/笔记.md"], &["quietmd://trash"]).is_none());
+        assert!(launch(&[], &[]).is_none());
     }
 }

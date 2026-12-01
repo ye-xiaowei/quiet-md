@@ -196,7 +196,10 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     app::set_menus(cx);
     update::init(cx);
     usage::init(cx);
-    open_main_window(scripted, None, cx);
+    // A note opened from the system (a double-click, 打开方式) shows alone: its own
+    // window, and no workspace window behind it.
+    let notes = incoming.launch_notes();
+    if notes.is_none_or(|notes| !incoming.open_notes(&notes, cx)) { open_main_window(scripted, None, cx); }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
