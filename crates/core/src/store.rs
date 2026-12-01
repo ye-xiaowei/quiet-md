@@ -3400,13 +3400,12 @@ impl Store {
     /// it already has when it was opened before. A file inside the library
     /// is the library's document.
     pub fn open_local(&mut self, path: &std::path::Path) -> Result<String> {
-        let path = path.fs_canonicalize()?;
-        // Windows canonical paths are `\\?\C:\…`: keep the ordinary form, which
-        // the Explorer and the title show.
-        let path = match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| !p.starts_with("UNC\\")) { Some(p) => PathBuf::from(p), None => path };
+        // The ordinary form, which the Explorer and the title show: `\\?\C:\…`, or a
+        // share's `\\?\UNC\server\share\…` as `\\server\share\…` (WSL's `\\wsl.localhost\…`).
+        let path = crate::top_folders::plain(path.fs_canonicalize()?);
         anyhow::ensure!(path.fs_is_file(), "文件不存在");
         let _lock = self.begin_write()?;
-        if let Some(rel) = self.top_dir.fs_canonicalize().ok().and_then(|r| path.strip_prefix(r).ok().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")))
+        if let Some(rel) = self.top_dir.fs_canonicalize().ok().map(crate::top_folders::plain).and_then(|r| path.strip_prefix(r).ok().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")))
             && let Some((id, _)) = self.index.iter().find(|(_, m)| !m.local() && m.rel == rel) {
             let id = id.clone();
             self.index.get_mut(&id).unwrap().opened = now();

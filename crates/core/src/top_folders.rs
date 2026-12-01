@@ -93,9 +93,18 @@ pub struct TopFolders {
     seen: HashMap<String, (u64, HashMap<String, String>)>,
 }
 
-/// A canonical path in its ordinary form: Windows' are `\\?\C:\…`.
+/// A canonical path in its ordinary form: Windows' are `\\?\C:\…`, and a share's
+/// `\\?\UNC\server\share\…`, which is the share's `\\server\share\…` (WSL's too).
+/// WSL's old `\\wsl$\<distro>` names the same share as `\\wsl.localhost\<distro>`.
 pub fn plain(path: PathBuf) -> PathBuf {
-    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| !p.starts_with("UNC\\")) { Some(p) => PathBuf::from(p), None => path }
+    let Some(p) = path.to_str() else { return path };
+    let p = if p.get(..8).is_some_and(|h| h.eq_ignore_ascii_case(r"\\?\UNC\")) { format!(r"\\{}", &p[8..]) }
+        else if let Some(rest) = p.strip_prefix(r"\\?\") { rest.to_string() }
+        else { p.to_string() };
+    match p.get(..7).filter(|h| h.eq_ignore_ascii_case(r"\\wsl$\")) {
+        Some(_) => PathBuf::from(format!(r"\\wsl.localhost\{}", &p[7..])),
+        None => PathBuf::from(p),
+    }
 }
 
 fn canonical(p: &Path) -> PathBuf { plain(p.fs_canonicalize().unwrap_or_else(|_| p.to_path_buf())) }
@@ -547,6 +556,18 @@ mod tests {
     }
 
     fn doc(t: &str) -> Document { Document { title: RichText::plain(t), ..Default::default() } }
+
+    /// A share's canonical path is the share's own (`\\server\share\…`), and WSL's old
+    /// `\\wsl$\…` the share `\\wsl.localhost\…`; every other path stays as it is.
+    #[test]
+    fn paths_take_their_ordinary_form() {
+        let p = |s: &str| plain(PathBuf::from(s));
+        assert_eq!(p(r"\\?\C:\notes\a.md"), PathBuf::from(r"C:\notes\a.md"));
+        assert_eq!(p(r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\me\a.md"), PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\home\me\a.md"));
+        assert_eq!(p(r"\\wsl$\Ubuntu-24.04\home\me\a.md"), PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\home\me\a.md"));
+        assert_eq!(p(r"\\wsl.localhost\Ubuntu-24.04\home\me\a.md"), PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\home\me\a.md"));
+        assert_eq!(p("/home/me/a.md"), PathBuf::from("/home/me/a.md"));
+    }
 
     #[test]
     fn folders_are_libraries_of_their_own() {
